@@ -59,6 +59,13 @@ class NetworkBudgetManager(
             baseCooldownMs = 30_000,
             maxCooldownMs = 1800_000
         ),
+        "Novel Phoenix" to ProviderBudget(
+            dailyDiscoveryLimit = 150,
+            dailyUserLimit = 500,
+            minRequestDelayMs = 500,
+            baseCooldownMs = 30_000,
+            maxCooldownMs = 1800_000
+        ),
         "NovelBin" to ProviderBudget(
             dailyDiscoveryLimit = 100,
             dailyUserLimit = 400,

@@ -27,8 +27,10 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class NovelFireProvider : MainProvider() {
 
-    override val name = "NovelFire"
-    override val mainUrl = "https://novelfire.net"
+    // The site moved from novelfire.net to novelphoenix.com and was renamed Novel Phoenix.
+    override val name = "Novel Phoenix"
+    override val mainUrl = "https://novelphoenix.com"
+    override val aliases = listOf("NovelFire")
     override val hasMainPage = true
     override val hasReviews = true
     override val iconRes: Int = R.drawable.ic_provider_novelfire
@@ -284,12 +286,28 @@ class NovelFireProvider : MainProvider() {
      * Extract novel slug from URL
      * e.g., "/book/sleeping-to-immortality-getting-stronger-one-nap-at-a-time" -> "sleeping-to-immortality-getting-stronger-one-nap-at-a-time"
      */
+    /**
+     * Novels and chapters saved before the move have addresses like
+     * https://novelfire.net/book/<slug>/chapter-N. Requests always go to the new site,
+     * while saved addresses keep working (library, reading progress and downloads).
+     */
+    private fun toLiveUrl(url: String): String {
+        return url.trim()
+            .replace(Regex("^https?://(?:www\\.)?novelfire\\.net"), mainUrl)
+            .replace(Regex("^(https?://[^/]+)/book/"), "$1/novel/")
+    }
+
+    private fun toLegacyUrl(url: String): String {
+        return url.replace(Regex("^https?://(?:www\\.)?novelphoenix\\.com/novel/"), "https://novelfire.net/book/")
+    }
+
     private fun extractNovelSlug(url: String): String {
         val cleaned = url
             .replace(mainUrl, "")
             .replace("$mainUrl/", "")
             .removePrefix("/")
             .removePrefix("book/")
+            .removePrefix("novel/")
             .removeSuffix("/")
             .split("/")
             .firstOrNull() ?: url
@@ -728,7 +746,7 @@ class NovelFireProvider : MainProvider() {
 
     override suspend fun search(query: String): List<Novel> {
         val encodedQuery = java.net.URLEncoder.encode(query, "UTF-8")
-        val url = "$mainUrl/search?keyword=$encodedQuery&page=1"
+        val url = "$mainUrl/search?keyword=$encodedQuery&type=title&page=1"
 
         val response = get(url)
         val document = response.document
@@ -745,9 +763,11 @@ class NovelFireProvider : MainProvider() {
     // ================================================================
 
     override suspend fun load(url: String): NovelDetails? {
-        val novelPath = deSlash(url.replace(mainUrl, "").replace("$mainUrl/", ""))
+        val isLegacyUrl = url.contains("novelfire.net")
+        val liveUrl = toLiveUrl(url)
+        val novelPath = deSlash(liveUrl.replace(mainUrl, "").replace("$mainUrl/", ""))
         val novelSlug = extractNovelSlug(novelPath)
-        val fullUrl = if (url.startsWith("http")) url else "$mainUrl/$novelPath"
+        val fullUrl = if (liveUrl.startsWith("http")) liveUrl else "$mainUrl/$novelPath"
 
         val response = get(fullUrl)
         val document = response.document
@@ -768,7 +788,13 @@ class NovelFireProvider : MainProvider() {
         }
 
         // Load chapters with dates via AJAX
-        val chapters = loadChaptersWithDates(novelSlug, postId)
+        val loadedChapters = loadChaptersWithDates(novelSlug, postId)
+        // Novels saved under the old address keep old-style chapter addresses
+        val chapters = if (isLegacyUrl) {
+            loadedChapters.map { it.copy(url = toLegacyUrl(it.url)) }
+        } else {
+            loadedChapters
+        }
 
         // Extract all metadata
         val metadata = extractMetadata(document)
@@ -777,7 +803,7 @@ class NovelFireProvider : MainProvider() {
         val relatedNovels = loadRelatedNovels(postId)
 
         return NovelDetails(
-            url = fullUrl,
+            url = if (isLegacyUrl) url else fullUrl,
             name = name,
             chapters = chapters,
             author = metadata.author,
@@ -915,7 +941,7 @@ class NovelFireProvider : MainProvider() {
                     "Chapter $nSort"
                 }
 
-                val chapterPath = "book/$novelSlug/chapter-$nSort"
+                val chapterPath = "novel/$novelSlug/chapter-$nSort"
                 val chapterUrl = fixUrl(chapterPath) ?: continue
 
                 chapters.add(
@@ -974,7 +1000,7 @@ class NovelFireProvider : MainProvider() {
         for (wait in waits) {
             if (wait > 0L) delay(wait)
             try {
-                val document = get("$mainUrl/book/$novelSlug/chapters?page=$page").document
+                val document = get("$mainUrl/novel/$novelSlug/chapters?page=$page").document
                 val list = parseChaptersFromSinglePage(document, novelSlug)
                 if (list.isNotEmpty()) return list
             } catch (e: Exception) {
@@ -990,11 +1016,11 @@ class NovelFireProvider : MainProvider() {
      */
     private suspend fun loadChaptersFromHtml(novelSlug: String): List<Chapter> {
         try {
-            val firstPageDoc = get("$mainUrl/book/$novelSlug/chapters").document
+            val firstPageDoc = get("$mainUrl/novel/$novelSlug/chapters").document
             val firstPage = parseChaptersFromSinglePage(firstPageDoc, novelSlug)
 
             val pageRegex = Regex("[?&]page=(\\d+)")
-            val lastPage = firstPageDoc.select("ul.pagination a[href*=page=]")
+            val lastPage = firstPageDoc.select(".chapter-range-pager a[href*=page=], ul.pagination a[href*=page=]")
                 .mapNotNull { pageRegex.find(it.attr("href"))?.groupValues?.getOrNull(1)?.toIntOrNull() }
                 .maxOrNull() ?: 1
 
@@ -1027,8 +1053,8 @@ class NovelFireProvider : MainProvider() {
                         result.add(
                             Chapter(
                                 name = "Chapter $n",
-                                url = fixUrl("book/$novelSlug/chapter-$n")
-                                    ?: "$mainUrl/book/$novelSlug/chapter-$n",
+                                url = fixUrl("novel/$novelSlug/chapter-$n")
+                                    ?: "$mainUrl/novel/$novelSlug/chapter-$n",
                                 dateOfRelease = null
                             )
                         )
@@ -1121,7 +1147,7 @@ class NovelFireProvider : MainProvider() {
     // ================================================================
 
     override suspend fun loadChapterContent(url: String): String? {
-        val fullUrl = if (url.startsWith("http")) url else "$mainUrl/$url"
+        val fullUrl = toLiveUrl(if (url.startsWith("http")) url else "$mainUrl/$url")
 
         // The site now serves chapters from /novel/<slug>/chapter-N (also on novelphoenix.com),
         // while chapter links built here use /book/<slug>/chapter-N. Try the likely variants.

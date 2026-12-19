@@ -20,6 +20,8 @@ abstract class MainProvider {
     abstract val mainUrl: String
 
     open val hasMainPage: Boolean = true
+    /** Older names this provider was saved under (library entries, settings). */
+    open val aliases: List<String> = emptyList()
     open val hasReviews: Boolean = false
 
     open val tags: List<FilterOption> = emptyList()
@@ -172,6 +174,7 @@ abstract class MainProvider {
 
         fun getProvider(name: String): MainProvider? {
             return providers.find { it.name == name }
+                ?: providers.find { it.aliases.contains(name) }
         }
 
         fun providersState(): kotlinx.coroutines.flow.StateFlow<List<MainProvider>> = providersFlow
